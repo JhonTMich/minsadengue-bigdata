@@ -46,10 +46,10 @@ def dividir(origen, destino_dir, fuente, incluir):
                 anios.add(anio)
     if not anios:
         temporal.unlink()
-        raise SystemExit(f"{origen.name}: ninguna fila para esta parte")
+        raise ValueError(f"{origen.name}: ninguna fila para esta parte")
     final = destino_dir / f"{prefijo}_{min(anios)}_{max(anios)}.csv"
     temporal.replace(final)
-    return final, len(anios)
+    return final, sorted(anios)
 
 
 def main():
@@ -69,8 +69,8 @@ def main():
         if not origen:
             continue
         destino = Path(args.base) / "raw" / fuente / f"fecha_carga={args.fecha_carga}"
-        archivo, n_anios = dividir(Path(origen), destino, fuente, incluir)
-        print(f"{fuente}: {archivo} ({n_anios} años)")
+        archivo, anios = dividir(Path(origen), destino, fuente, incluir)
+        print(f"{fuente}: {archivo} ({len(anios)} años)")
 
 
 if __name__ == "__main__":

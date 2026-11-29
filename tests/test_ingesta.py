@@ -36,7 +36,7 @@ class PruebasIngesta(unittest.TestCase):
         origen.write_text(CABECERA_2025 + '"LA LIBERTAD","TRUJILLO, CENTRO",2024,52\n'
                           '"SAN MARTIN",MOYOBAMBA,2025,1\n', encoding="utf-8")
         final, anios = dc.dividir(origen, self.base / "raw", "dengue", lambda a: a > 2024)
-        self.assertEqual((final.name, anios), ("vigilancia_dengue_2025_2025.csv", 1))
+        self.assertEqual((final.name, anios), ("vigilancia_dengue_2025_2025.csv", [2025]))
         self.assertEqual(final.read_text(encoding="utf-8"),
                          CABECERA_2025 + '"SAN MARTIN",MOYOBAMBA,2025,1\n')
 
