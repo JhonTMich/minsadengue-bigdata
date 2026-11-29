@@ -113,7 +113,7 @@ El modelo requiere Gold. Para pruebas rápidas sin el CSV completo hay una muest
 
 Los pasos de `nube/pipeline/` construyen Bronze, Silver y Gold de forma incremental: cada carga va en `raw/<fuente>/fecha_carga=AAAA-MM-DD/`, un manifiesto en `control/` registra lo procesado y solo se reescriben los años afectados (Silver y Gold particionados por año). El mismo código corre en EMR cambiando `--base` por `s3://<bucket>/datalake`.
 
-`nube/ingesta/dividir_cargas.py` separa una publicación en carga histórica y carga nueva por año, y detecta el separador de cada formato del MINSA. `nube/ingesta/descargar_clima.py` descarga de NASA POWER el clima de un año epidemiológico y lo deja como carga, con las respuestas JSON originales. En local se usa `data/_nube`, ignorada por Git, sin tocar las capas canónicas. Cargas registradas: histórico 2000–2023 (`2026-11-17`), 2024 (`2026-11-18`) y 2025 (`2026-11-28`).
+`nube/ingesta/dividir_cargas.py` separa una publicación en carga histórica y carga nueva por año, y detecta el separador de cada formato del MINSA. `nube/ingesta/descargar_clima.py` descarga de NASA POWER el clima de un año epidemiológico y lo deja como carga, con las respuestas JSON originales. En AWS, `paso_00_ingesta` hace ambas cosas dentro del clúster, sin pasar por la laptop (ver `nube/infra/README.md`, sección 6b). En local se usa `data/_nube`, ignorada por Git, sin tocar las capas canónicas. Cargas registradas: histórico 2000–2023 (`2026-11-17`), 2024 (`2026-11-18`) y 2025 (`2026-11-28`).
 
 ```bash
 docker compose exec -T -w /home/jovyan/work pyspark-notebook python nube/ingesta/dividir_cargas.py --base data/_nube --parte historico --fecha-carga 2026-11-17 --dengue data/raw/datos_abiertos_vigilancia_dengue_2000_2024.csv --clima data/raw/clima_nasa/clima_departamentos.csv
@@ -153,6 +153,10 @@ Se usa una cuenta AWS propia del grupo, pues no se dispone de Learner Lab univer
 | `carga`, 2024 | Pasos 1, 2, 3 y 5 sin reentrenar; solo se reescribió 2024 y se completaron las etiquetas de 2023 |
 | `carga`, 2025 (publicación real del MINSA) | 35 853 registros, 0 rechazados, 1 007 filas Gold, 185 alertas; se completaron las etiquetas de 2024; clúster de 9.5 minutos |
 | Athena tras 2025 | `panel_dengue_clima` 25 783 filas, `alertas` 20 824, `dim_semana` 1 357 |
+| `carga` con ingesta en la nube (`paso_00`, 2026-11-29) | El clúster descargó el MINSA (112 MB en 62 s) y NASA POWER; 35 853 registros de 2025, sin cambios en Silver, 185 alertas: igual que la carga manual; clúster de 11.5 minutos |
+| Lambda semanal invocada a mano (2026-11-29, fecha 2026-11-30) | Lanzó el clúster con los pasos 0, 1, 2, 3 y 5 y EMR lo apagó solo («Steps completed», 9 minutos); el MINSA no había publicado cambios (mismo sha256 que la carga 2026-11-29), así que no se creó carga y Bronze no tuvo nada nuevo |
+
+**Automatización sin laptop.** EventBridge invoca cada lunes a las 6:00 (Lima) la Lambda `minsadengue-semanal`, que crea el clúster con los pasos 0, 1, 2, 3 y 5 y lo deja apagarse solo al terminar. `paso_00_ingesta` descarga en el clúster la publicación vigente del MINSA (la URL se pide a la API del portal) y el clima de NASA POWER; si el MINSA no publicó cambios (mismo sha256), no se crea carga. La Lambda no lanza si hay otro clúster del proyecto activo y apaga uno que lleve más de 3 horas. Se despliega con `desplegar.py programar` (ver [la guía](nube/infra/README.md), secciones 6b y 6c).
 
 **Benchmark con 2 y 4 nodos** (histórico completo desde Raw, en bases separadas, una repetición): los pasos tardaron 373 s con 2 nodos y 335 s con 4 (−10 %), pero el arranque fue más largo con 4 nodos (254 s frente a 224 s) y la vida del clúster quedó igual (unos 12 minutos), con el doble de costo (0.20 frente a 0.10 USD estimados). Con este volumen domina el costo fijo de Spark; se mantiene la configuración de 2 nodos. El entrenamiento es el único paso que escala algo (−19 %).
 

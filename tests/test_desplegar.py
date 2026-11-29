@@ -53,7 +53,9 @@ class PruebasInfra(unittest.TestCase):
         datos, sha = d.paquete()
         self.assertEqual(d.paquete(), (datos, sha))
         with zipfile.ZipFile(io.BytesIO(datos)) as archivo:
-            self.assertEqual(set(archivo.namelist()), {f"pipeline/{f}" for f in d.FILES})
+            self.assertEqual(set(archivo.namelist()), {f"pipeline/{f}" for f in d.FILES} |
+                             {f"ingesta/{f}" for f in d.INGESTA_MODULOS})
+            self.assertIn(b"def preparar", archivo.read("ingesta/preparar_carga.py"))
             self.assertIn(b"def crear_spark", archivo.read("pipeline/comun.py"))
 
     def test_pasos_son_secuenciales_y_yarn_con_dependencias(self):
@@ -69,7 +71,42 @@ class PruebasInfra(unittest.TestCase):
 
     def test_corrida_de_carga_no_reentrena(self):
         nombres = [p["Name"] for p in d.pasos(CONFIG["BUCKET"], "abc", 8, "carga")]
-        self.assertEqual(nombres, ["paso_01_bronze", "paso_02_silver", "paso_03_gold", "paso_05_alertas"])
+        self.assertEqual(nombres, ["paso_00_ingesta", "paso_01_bronze", "paso_02_silver", "paso_03_gold",
+                                   "paso_05_alertas"])
+
+    def test_carga_desde_la_laptop_omite_la_ingesta_en_la_nube(self):
+        nombres = [p["Name"] for p in d.pasos(CONFIG["BUCKET"], "abc", 8, "completa", ingesta=False)]
+        self.assertEqual(nombres, [f.removesuffix(".py") for f in d.PASOS[1:]])
+
+    def test_fecha_de_ingesta_solo_va_al_paso_00(self):
+        lista = d.pasos(CONFIG["BUCKET"], "abc", 8, "carga", fecha_ingesta="2026-11-29")
+        self.assertEqual(lista[0]["Args"][-2:], ["--fecha-carga", "2026-11-29"])
+        self.assertTrue(all("--fecha-carga" not in p["Args"] for p in lista[1:]))
+        with self.assertRaises(ValueError):
+            d.pasos(CONFIG["BUCKET"], "abc", 8, "carga", fecha_ingesta="29/11/2026")
+
+    def _lanzar(self, **estado):
+        self.deploy.state.update(release="abc", **estado)
+        with patch.object(self.deploy, "identidad"),              patch.object(self.deploy, "cluster", return_value=("j-a", {"Status": {"State": "WAITING"}})),              patch.object(self.deploy, "aws", return_value={"StepIds": ["s-1"]}) as aws:
+            self.deploy.lanzar("carga")
+        args = aws.call_args.args
+        return [p["Name"] for p in json.loads(args[args.index("--steps") + 1])]
+
+    def test_lanzar_elige_la_ingesta_segun_lo_que_se_subio(self):
+        self.assertEqual(self._lanzar(ingesta="nube")[0], "paso_00_ingesta")
+        self.assertEqual(self._lanzar(ingesta="laptop", step_ids=None)[0], "paso_01_bronze")
+
+    def test_estado_anterior_con_cargas_locales_no_descarga(self):
+        self.assertEqual(self._lanzar(cargas={"2026-11-28": {}})[0], "paso_01_bronze")
+
+    def test_subir_sin_fecha_solo_sube_codigo(self):
+        with patch.object(self.deploy, "identidad"),              patch.object(self.deploy, "subir_inmutables") as subir:
+            self.deploy.subir(self.base / "no-existe")
+        claves = [k for _, k in subir.call_args.args[0]]
+        self.assertFalse([k for k in claves if k.startswith("datalake/")])
+        self.assertIn(f"codigo/{self.deploy.state['release']}/paso_00_ingesta.py", claves)
+        self.assertEqual(self.deploy.state["ingesta"], "nube")
+        self.assertNotIn("cargas", self.deploy.state)
 
     def test_zip_incluye_modulos_del_modelo(self):
         with zipfile.ZipFile(io.BytesIO(d.paquete()[0])) as archivo:
@@ -79,10 +116,10 @@ class PruebasInfra(unittest.TestCase):
         self.deploy.state["release"] = "abc"
         with patch.object(self.deploy, "identidad"), \
              patch.object(self.deploy, "cluster", return_value=("j-a", {"Status": {"State": "WAITING"}})), \
-             patch.object(self.deploy, "aws", return_value={"StepIds": ["s-1", "s-2", "s-3", "s-5"]}) as aws:
+             patch.object(self.deploy, "aws", return_value={"StepIds": ["s-0", "s-1", "s-2", "s-3", "s-5"]}) as aws:
             self.deploy.lanzar("carga")
         args = aws.call_args.args
-        self.assertEqual(len(json.loads(args[args.index("--steps") + 1])), 4)
+        self.assertEqual(len(json.loads(args[args.index("--steps") + 1])), 5)
         self.assertEqual(self.deploy.state["corrida"], "carga")
 
     def test_creacion_registra_id_y_configura_dos_nodos_con_logs(self):

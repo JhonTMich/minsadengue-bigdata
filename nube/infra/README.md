@@ -140,8 +140,12 @@ Hay dos corridas:
 
 | Corrida | Pasos | Cuándo |
 |---|---|---|
-| `completa` | Bronze, Silver, Gold, entrenamiento y alertas | Primera carga (histórico) o cuando se decide reentrenar |
-| `carga` | Bronze, Silver, Gold y alertas | Cada carga nueva; usa el modelo vigente sin reentrenar |
+| `completa` | Ingesta, Bronze, Silver, Gold, entrenamiento y alertas | Primera carga (histórico) o cuando se decide reentrenar |
+| `carga` | Ingesta, Bronze, Silver, Gold y alertas | Cada carga nueva; usa el modelo vigente sin reentrenar |
+
+La ingesta (`paso_00_ingesta`) solo entra cuando `subir` se ejecutó sin
+`--fecha-carga`: entonces el clúster descarga las fuentes (sección 6b). Si la carga se
+armó y subió desde la laptop, los pasos empiezan en Bronze.
 
 `lanzar` exige `--corrida` a propósito: si la carga de 2024 se lanzara como
 `completa`, el modelo se reentrenaría con 2024 y ese año dejaría de servir para
@@ -244,6 +248,75 @@ afectada: 2024 y 2025 entraron como años completos. No usar lotes de semanas su
 del mismo año ni presentar este alcance como soporte de cualquier corrección
 histórica. La generalización del contrato incremental queda fuera del punto 2.
 
+## 6b. Ingesta en la nube, sin la laptop
+
+`paso_00_ingesta` hace en el clúster lo que hacían `dividir_cargas.py` y
+`descargar_clima.py`. Basta con no pasar `--fecha-carga`:
+
+```bash
+python nube/infra/desplegar.py todo --corrida carga
+```
+
+`subir` solo sube el código y el primer paso de EMR:
+
+1. Pide a la API del portal (`package_show`) la URL vigente del CSV de dengue. El
+   dataset tiene un solo recurso CSV; si aparecen cero o varios, el paso falla en vez
+   de elegir uno. El cliente se identifica como `minsadengue-bigdata/1.0`: el
+   firewall del portal rechaza el agente por defecto de curl y urllib (HTTP 418).
+2. Descarga la publicación completa y compara su sha256 con el de la última carga
+   automática (`fuente_minsa.json`). Si es igual, no crea carga y los pasos
+   siguientes no encuentran nada nuevo.
+3. Si cambió, la carga lleva el último año que ya está en Silver y los posteriores.
+   Silver solo reescribe un año cuyos conteos cambiaron.
+4. Descarga de NASA POWER el clima de esos años, una petición por punto, hasta el
+   último sábado cerrado con 7 días de margen.
+5. Sube todo a `raw/_entrante/` y recién al final lo mueve a
+   `raw/clima/fecha_carga=<hoy>` y luego a `raw/dengue/fecha_carga=<hoy>`. Si falla
+   a mitad, Bronze no ve una carga incompleta.
+
+`--fecha-ingesta AAAA-MM-DD` fija la `fecha_carga` del paso (por defecto, el día UTC
+en el clúster); sirve si ese día ya tiene una carga manual. La fecha real de
+descarga queda en `fuente_minsa.json`. Primera corrida real (`--fecha-ingesta
+2026-11-29`, clúster `j-01909311KDZ1M0H7F24Z`, 11.5 min): el portal respondió desde
+AWS, descarga en 62 s, carga 2025 con 35 853 registros y 7 049 días de clima;
+dengue sin años afectados en Silver, 185 alertas, igual que la carga manual.
+
+Repetir el mismo día no descarga de nuevo. Si en Raw queda clima sin dengue para
+una fecha, el paso se detiene y pide revisarlo. No necesita permisos nuevos: el rol
+EC2 ya escribe en `datalake/*` y la subred pública da salida a internet.
+
+**Límite:** un año en curso entra con las semanas que el MINSA haya publicado y se
+reemplaza en cada carga. Hasta ahora los años entraron completos (2024 y 2025); el
+caso de un año parcial no se ha corrido en AWS.
+
+## 6c. Corrida semanal con Lambda y EventBridge
+
+```bash
+python nube/infra/desplegar.py subir                 # código, sin datos
+python nube/infra/desplegar.py programar             # rol, Lambda y regla semanal
+python nube/infra/desplegar.py programar --pausar    # deja la regla desactivada
+```
+
+`programar` crea el rol `MinsaDengueLambdaSemanal`, la función `minsadengue-semanal`
+(Python 3.12) y la regla `cron(0 11 ? * MON *)`, lunes 06:00 en Lima. Se puede repetir:
+actualiza función y regla. Usa el código publicado por el último `subir` y se detiene si
+el pipeline local cambió desde entonces.
+
+La Lambda no espera a EMR: crea el clúster con los pasos incluidos y
+`KeepJobFlowAliveWhenNoSteps=False`, así que EMR lo apaga al terminar o si falla un
+paso. Antes comprueba la cuenta, que el código esté en S3 y que no haya otro clúster
+del proyecto activo; si uno lleva más de `MAX_HORAS` (3), lo apaga. El rol solo puede
+crear EMR con los dos roles del proyecto, apagar clústeres con sus etiquetas, leer
+`codigo/*` y escribir sus logs. Athena no necesita repetir `catalogo`: las tablas
+usan partition projection.
+
+Invocación manual, por ejemplo para una demostración:
+
+```bash
+aws lambda invoke --function-name minsadengue-semanal --cli-binary-format raw-in-base64-out \
+  --payload '{"fecha_ingesta": "2026-11-30"}' respuesta.json
+```
+
 ## 7. Catálogo de Gold en Athena
 
 Con Gold ya escrito en S3, sin clúster encendido:
@@ -295,7 +368,7 @@ haya en la cuenta, no solo este proyecto.
   YARN del driver si falla una aplicación.
 - Consola S3: comprobar bloqueo de acceso público, cifrado, versionado y las capas.
 - Consola EMR: comprobar dos nodos, master YARN en la evidencia del pipeline, cinco (completa) o cuatro (carga)
-  pasos `COMPLETED` y estado final de apagado.
+  pasos `COMPLETED` (uno más si corrió `paso_00_ingesta`) y estado final de apagado.
 - Comparar conteos del histórico y carga nueva con la referencia local antes de
   declarar paridad. No reutilizar los tiempos locales como mediciones AWS.
 

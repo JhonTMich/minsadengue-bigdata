@@ -26,6 +26,36 @@ def politica_ec2(bucket):
             "elasticmapreduce:ListInstances", "elasticmapreduce:ListSteps"], "Resource": "*"}]}
 
 
+ROL_LAMBDA = "MinsaDengueLambdaSemanal"
+FUNCION_LAMBDA = "minsadengue-semanal"
+
+
+def politica_lambda(c):
+    """Lo mínimo para lanzar la corrida semanal: crear EMR con los roles del proyecto, apagar
+    solo clústeres etiquetados del proyecto, comprobar el código en S3 y escribir sus logs."""
+    cuenta, region = c["EXPECTED_ACCOUNT_ID"], c["AWS_REGION"]
+    roles = [f"arn:aws:iam::{cuenta}:role/{c[k]}" for k in ("ROL_SERVICIO_EMR", "PERFIL_INSTANCIA_EMR")]
+    return {"Version": "2012-10-17", "Statement": [
+        {"Effect": "Allow", "Action": ["elasticmapreduce:RunJobFlow", "elasticmapreduce:ListClusters",
+            "elasticmapreduce:DescribeCluster", "elasticmapreduce:AddTags"], "Resource": "*"},
+        {"Effect": "Allow", "Action": "elasticmapreduce:TerminateJobFlows", "Resource": "*",
+            "Condition": {"StringEquals": {"aws:ResourceTag/Proyecto": PROYECTO,
+                                           "aws:ResourceTag/Bucket": c["BUCKET"]}}},
+        {"Effect": "Allow", "Action": "iam:PassRole", "Resource": roles,
+            "Condition": {"StringEquals": {"iam:PassedToService": ["elasticmapreduce.amazonaws.com",
+                                                                   "ec2.amazonaws.com"]}}},
+        {"Effect": "Allow", "Action": "s3:GetObject", "Resource": f"arn:aws:s3:::{c['BUCKET']}/codigo/*"},
+        {"Effect": "Allow", "Action": ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"],
+            "Resource": f"arn:aws:logs:{region}:{cuenta}:log-group:/aws/lambda/{FUNCION_LAMBDA}:*"}]}
+
+
+def preparar_rol_lambda(deploy):
+    _rol(deploy, ROL_LAMBDA, "lambda.amazonaws.com")
+    deploy.aws("iam", "put-role-policy", "--role-name", ROL_LAMBDA, "--policy-name", "MinsaDengueLanzarEMR",
+               "--policy-document", json.dumps(politica_lambda(deploy.c)))
+    return f"arn:aws:iam::{deploy.c['EXPECTED_ACCOUNT_ID']}:role/{ROL_LAMBDA}"
+
+
 def confianza(servicio):
     return {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {
         "Service": servicio}, "Action": "sts:AssumeRole"}]}

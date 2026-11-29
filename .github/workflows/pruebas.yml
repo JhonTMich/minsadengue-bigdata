@@ -35,6 +35,11 @@ jobs:
           python nube/infra/desplegar.py todo --dry-run --config "$RUNNER_TEMP/entorno.env" \
             --salida "$RUNNER_TEMP/aws" --base-local data/muestra \
             --fecha-carga 2026-11-17 --corrida completa
+      - name: Simulación con ingesta en la nube (paso_00, sin carga local)
+        run: |
+          python nube/infra/desplegar.py todo --dry-run --config "$RUNNER_TEMP/entorno.env" \
+            --salida "$RUNNER_TEMP/aws-nube" --corrida carga | tee nube.log
+          grep -q "paso_00_ingesta, paso_01_bronze" nube.log
 
   pipeline:
     name: Pipeline Spark sobre la muestra

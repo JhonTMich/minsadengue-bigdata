@@ -1,4 +1,4 @@
-"""S3 y EMR para el pipeline (pasos 1 a 5). Solo requiere Python y AWS CLI v2."""
+"""S3 y EMR para el pipeline (pasos 0 a 5). Solo requiere Python y AWS CLI v2."""
 
 import argparse
 import hashlib
@@ -18,32 +18,43 @@ from errores import ErrorAWS
 
 ROOT = Path(__file__).resolve().parents[2]
 PIPELINE = ROOT / "nube/pipeline"
+INGESTA = ROOT / "nube/ingesta"
 BOOTSTRAP = Path(__file__).resolve().parent / "bootstrap_python.sh"
 MODULOS = ["__init__.py", "comun.py", "variables.py", "metricas.py"]
-PASOS = ["paso_01_bronze.py", "paso_02_silver.py", "paso_03_gold.py", "paso_04_modelo.py", "paso_05_alertas.py"]
+INGESTA_MODULOS = ["__init__.py", "descargar_minsa.py", "descargar_clima.py", "dividir_cargas.py", "preparar_carga.py"]
+PASO_INGESTA = "paso_00_ingesta.py"
+PASOS = [PASO_INGESTA, "paso_01_bronze.py", "paso_02_silver.py", "paso_03_gold.py", "paso_04_modelo.py", "paso_05_alertas.py"]
 FILES = MODULOS + PASOS
 # completa: primera carga o reentrenamiento. carga: datos nuevos con el modelo vigente.
+# paso_00 descarga las fuentes en la nube; se omite si la carga se subió desde la laptop.
 CORRIDAS = {"completa": PASOS, "carga": [p for p in PASOS if p != "paso_04_modelo.py"]}
 TERMINALES = {"TERMINATED", "TERMINATED_WITH_ERRORS"}
 
 
+PERMITIDAS = {"AWS_REGION", "EXPECTED_ACCOUNT_ID", "BUCKET", "EMR_RELEASE", "INSTANCIA",
+              "NODOS_CORE", "ROL_SERVICIO_EMR", "PERFIL_INSTANCIA_EMR", "SUBNET_ID",
+              "IDLE_TIMEOUT", "SHUFFLE_PARTITIONS", "GLUE_DATABASE"}
+
+
 def cargar_config(path, requiere_infra=True):
     config = {}
-    permitidas = {"AWS_REGION", "EXPECTED_ACCOUNT_ID", "BUCKET", "EMR_RELEASE", "INSTANCIA",
-                  "NODOS_CORE", "ROL_SERVICIO_EMR", "PERFIL_INSTANCIA_EMR", "SUBNET_ID",
-                  "IDLE_TIMEOUT", "SHUFFLE_PARTITIONS", "GLUE_DATABASE"}
     for numero, linea in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
         linea = linea.strip()
         if not linea or linea.startswith("#"):
             continue
         clave, sep, valor = linea.partition("=")
-        if not sep or clave not in permitidas:
+        if not sep or clave not in PERMITIDAS:
             raise ValueError(f"Configuración inválida en línea {numero}; no guardar credenciales aquí.")
         config[clave] = valor.strip().strip('"\'')
+    return validar_config(config, requiere_infra, path)
+
+
+def validar_config(config, requiere_infra=True, origen="la configuración"):
+    """Mismas reglas para entorno.env y para las variables de entorno de la Lambda."""
     opcionales = {"GLUE_DATABASE"} if requiere_infra else {"GLUE_DATABASE", "SUBNET_ID"}
-    for clave in permitidas - opcionales:
+    for clave in PERMITIDAS - opcionales:
         if not config.get(clave):
-            raise ValueError(f"Completar {clave} en {path}.")
+            raise ValueError(f"Completar {clave} en {origen}.")
     if not re.fullmatch(r"\d{12}", config["EXPECTED_ACCOUNT_ID"]) or config["EXPECTED_ACCOUNT_ID"] == "000000000000":
         raise ValueError("EXPECTED_ACCOUNT_ID debe tener 12 dígitos.")
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", config["BUCKET"]):
@@ -70,20 +81,30 @@ def paquete():
             info = zipfile.ZipInfo(f"pipeline/{nombre}")
             info.compress_type = zipfile.ZIP_DEFLATED
             archivo.writestr(info, (PIPELINE / nombre).read_bytes())
+        for nombre in INGESTA_MODULOS:
+            info = zipfile.ZipInfo(f"ingesta/{nombre}")
+            info.compress_type = zipfile.ZIP_DEFLATED
+            archivo.writestr(info, (INGESTA / nombre).read_bytes())
     datos = buffer.getvalue()
     return datos, hashlib.sha256(datos).hexdigest()
 
 
-def pasos(bucket, release, shuffle, corrida, prefijo="datalake"):
+def pasos_de(corrida, ingesta=True):
+    return [p for p in CORRIDAS[corrida] if ingesta or p != PASO_INGESTA]
+
+
+def pasos(bucket, release, shuffle, corrida, prefijo="datalake", ingesta=True, fecha_ingesta=None):
+    """fecha_ingesta fija la fecha_carga de paso_00; por defecto es la del día en el clúster."""
     codigo = f"s3://{bucket}/codigo/{release}"
+    extra = {PASO_INGESTA: ["--fecha-carga", date.fromisoformat(fecha_ingesta).isoformat()]} if fecha_ingesta else {}
     return [
         {"Type": "CUSTOM_JAR", "Name": nombre.removesuffix(".py"), "ActionOnFailure": "TERMINATE_CLUSTER",
          "Jar": "command-runner.jar", "Args": [
              "spark-submit", "--master", "yarn", "--deploy-mode", "cluster",
              "--conf", "spark.yarn.submit.waitAppCompletion=true",
              "--py-files", f"{codigo}/pipeline.zip", f"{codigo}/{nombre}",
-             "--base", f"s3://{bucket}/{prefijo}", "--shuffle", str(shuffle)]}
-        for nombre in CORRIDAS[corrida]
+             "--base", f"s3://{bucket}/{prefijo}", "--shuffle", str(shuffle), *extra.get(nombre, [])]}
+        for nombre in pasos_de(corrida, ingesta)
     ]
 
 
@@ -245,9 +266,12 @@ class Despliegue:
             self.aws("s3", "cp", str(archivo), f"s3://{self.c['BUCKET']}/{key}", "--only-show-errors",
                      "--sse", "AES256", "--metadata", f"sha256={sha}")
 
-    def subir(self, base, fecha):
+    def subir(self, base, fecha=None):
+        """Sube el código y, si hay fecha, la carga Raw armada en la laptop.
+
+        Sin fecha no se sube ningún dato: paso_00 descarga las fuentes en el clúster."""
         self.identidad()
-        archivos = archivos_raw(base, fecha, self.prefijo)
+        archivos = archivos_raw(base, fecha, self.prefijo) if fecha else []
         datos, release = paquete()
         build = self.salida / "paquetes" / release
         build.mkdir(parents=True, exist_ok=True)
@@ -258,9 +282,12 @@ class Despliegue:
         self.subir_inmutables(archivos + codigo + [(BOOTSTRAP, bootstrap)])
         self.state["release"] = release
         self.state["bootstrap"] = bootstrap
-        self.state.setdefault("cargas", {})[fecha] = {key: sha_archivo(p) for p, key in archivos}
+        self.state["ingesta"] = "laptop" if fecha else "nube"
+        if fecha:
+            self.state.setdefault("cargas", {})[fecha] = {key: sha_archivo(p) for p, key in archivos}
         self.guardar()
-        print(f"Carga {fecha}; paquete {release}; base s3://{self.c['BUCKET']}/{self.prefijo}")
+        origen = f"carga {fecha} subida desde la laptop" if fecha else "sin datos; paso_00 descarga las fuentes"
+        print(f"{origen.capitalize()}; paquete {release}; base s3://{self.c['BUCKET']}/{self.prefijo}")
 
     def cluster(self):
         cluster_id = self.state.get("cluster_id") or ("j-SIMULACION" if self.dry_run else None)
@@ -318,7 +345,7 @@ class Despliegue:
             self.guardar()
         print(resultado or "Simulación: create-cluster; no se creó infraestructura.")
 
-    def lanzar(self, corrida):
+    def lanzar(self, corrida, fecha_ingesta=None):
         self.identidad()
         cluster_id, cluster = self.cluster()
         if not self.dry_run and cluster["Status"]["State"] not in {"STARTING", "BOOTSTRAPPING", "RUNNING", "WAITING"}:
@@ -328,13 +355,16 @@ class Despliegue:
         release = self.state.get("release") or (paquete()[1] if self.dry_run else None)
         if not release:
             raise ValueError("No se registró código subido.")
+        # Un estado anterior a paso_00 que ya subió cargas desde la laptop no debe descargar de nuevo.
+        ingesta = self.state.get("ingesta", "laptop" if self.state.get("cargas") else "nube") == "nube"
         resultado = self.aws("emr", "add-steps", "--cluster-id", cluster_id, "--steps",
-                            json.dumps(pasos(self.c["BUCKET"], release, self.c["SHUFFLE_PARTITIONS"], corrida, self.prefijo)))
+                            json.dumps(pasos(self.c["BUCKET"], release, self.c["SHUFFLE_PARTITIONS"], corrida,
+                                             self.prefijo, ingesta, fecha_ingesta)))
         if not self.dry_run:
             self.state["step_ids"] = resultado["StepIds"]
             self.state["corrida"] = corrida
             self.guardar()
-        nombres = ", ".join(n.removesuffix(".py") for n in CORRIDAS[corrida])
+        nombres = ", ".join(n.removesuffix(".py") for n in pasos_de(corrida, ingesta))
         print(resultado or f"Simulación de la corrida {corrida}: {nombres}, en orden y con Spark en YARN.")
 
     def estado(self):
@@ -390,8 +420,10 @@ class Despliegue:
                     raise
                 print(f"No se pudo solicitar el apagado: {error}. Revisar EMR en la consola.", file=sys.stderr)
 
-    def todo(self, base, fecha, corrida, horas=1, max_usd=2, tarifas=None, timeout=3600):
-        """bucket, subir, cluster, lanzar, esperar y catalogo en orden. Se puede repetir:
+    def todo(self, base, fecha=None, corrida="carga", horas=1, max_usd=2, tarifas=None, timeout=3600,
+             fecha_ingesta=None):
+        """bucket, subir, cluster, lanzar, esperar y catalogo en orden. Sin fecha, los datos los
+        descarga paso_00 en el clúster; con fecha, se sube la carga local. Se puede repetir:
         reutiliza el clúster activo y no reenvía pasos ya enviados. Siempre solicita el apagado."""
         self.bucket()
         self.subir(base, fecha)
@@ -400,7 +432,7 @@ class Despliegue:
             if self.state.get("step_ids") and not self.dry_run:
                 print("Pasos ya enviados a este clúster; se retoma la supervisión.")
             else:
-                self.lanzar(corrida)
+                self.lanzar(corrida, fecha_ingesta)
         except BaseException:
             try:
                 self.apagar()
@@ -423,16 +455,19 @@ class Despliegue:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("accion", choices=["preparar", "estimar", "comprobar", "bucket", "subir", "cluster", "lanzar", "estado", "esperar", "evidencias", "apagar", "catalogo", "todo", "benchmark", "costos"],
-                        help="todo: bucket, subir, cluster, lanzar, esperar (apaga) y catalogo; benchmark: histórico con 2 y 4 nodos en bases separadas; costos: costo real en Cost Explorer")
+    parser.add_argument("accion", choices=["preparar", "estimar", "comprobar", "bucket", "subir", "cluster", "lanzar", "estado", "esperar", "evidencias", "apagar", "catalogo", "todo", "benchmark", "costos", "programar"],
+                        help="todo: bucket, subir, cluster, lanzar, esperar (apaga) y catalogo; benchmark: histórico con 2 y 4 nodos en bases separadas; costos: costo real en Cost Explorer; programar: Lambda y regla semanal de EventBridge")
     parser.add_argument("--config", type=Path, default=ROOT / "nube/config/entorno.env")
     parser.add_argument("--salida", type=Path, default=ROOT / "output/aws")
     parser.add_argument("--dry-run", action="store_true", help="No invoca AWS; puede crear el ZIP local.")
     parser.add_argument("--base-local", type=Path, default=ROOT / "data/_nube")
-    parser.add_argument("--fecha-carga")
+    parser.add_argument("--fecha-carga", help="subir/todo: carga Raw armada en la laptop; sin ella, paso_00 descarga las fuentes en la nube")
     parser.add_argument("--corrida", choices=list(CORRIDAS),
-                        help="lanzar: completa (pasos 1 a 5, entrena) o carga (1, 2, 3 y 5, modelo vigente)")
+                        help="lanzar: completa (pasos 0 a 5, entrena) o carga (0, 1, 2, 3 y 5, modelo vigente); el 0 solo sin --fecha-carga")
+    parser.add_argument("--fecha-ingesta", help="lanzar/todo sin --fecha-carga: fecha_carga que usa paso_00 (por defecto, hoy en el clúster)")
     parser.add_argument("--timeout", type=int, default=3600)
+    parser.add_argument("--cron", default="cron(0 11 ? * MON *)", help="programar: horario de EventBridge en UTC (por defecto, lunes 06:00 en Lima)")
+    parser.add_argument("--pausar", action="store_true", help="programar: deja la regla de EventBridge desactivada")
     parser.add_argument("--horas", type=float, default=1, help="Duración total prevista, incluido arranque y apagado.")
     parser.add_argument("--max-usd", type=float, default=2, help="Umbral para la estimación parcial; NO es un límite de facturación.")
     parser.add_argument("--tarifas", type=Path, help="JSON de tarifas revisadas para calcular sin consultar Pricing API.")
@@ -440,12 +475,12 @@ def main():
     parser.add_argument("--desde", help="costos: primer día AAAA-MM-DD")
     parser.add_argument("--hasta", help="costos: día siguiente al último, AAAA-MM-DD; por defecto mañana")
     args = parser.parse_args()
-    if args.accion in {"subir", "todo"} and not args.fecha_carga:
-        parser.error(f"{args.accion} requiere --fecha-carga")
     if args.accion in {"lanzar", "todo"} and not args.corrida:
         parser.error(f"{args.accion} requiere --corrida completa o --corrida carga")
     if args.accion == "costos" and not args.desde:
         parser.error("costos requiere --desde AAAA-MM-DD")
+    if args.fecha_ingesta and args.fecha_carga:
+        parser.error("--fecha-ingesta es para la ingesta en la nube; no usarla con --fecha-carga")
     if args.timeout <= 0:
         parser.error("--timeout debe ser positivo")
     if not 0 < args.horas <= 24 or not 0 < args.max_usd < float("inf"):
@@ -460,13 +495,16 @@ def main():
         elif args.accion == "preparar":
             from cuenta_propia import preparar
             preparar(deployment)
+        elif args.accion == "programar":
+            from programar import programar
+            programar(deployment, args.corrida or "carga", args.cron, args.pausar, paquete()[1])
         elif args.accion == "catalogo":
             from catalogo import catalogo
             catalogo(deployment)
         elif args.accion == "estimar":
             estimar(deployment, args.horas, args.tarifas)
         elif args.accion == "lanzar":
-            deployment.lanzar(args.corrida)
+            deployment.lanzar(args.corrida, args.fecha_ingesta)
         elif args.accion == "esperar":
             deployment.esperar(args.timeout)
         elif args.accion == "benchmark":
@@ -479,7 +517,8 @@ def main():
             costo_real(deployment, date.fromisoformat(args.desde).isoformat(), date.fromisoformat(hasta).isoformat())
         elif args.accion == "todo":
             deployment.todo(args.base_local, args.fecha_carga, args.corrida, args.horas,
-                            args.max_usd, args.tarifas, args.timeout)
+                            args.max_usd, args.tarifas, args.timeout,
+                            fecha_ingesta=args.fecha_ingesta)
         else:
             getattr(deployment, args.accion)()
     except (ValueError, OSError, ErrorAWS, subprocess.SubprocessError, TimeoutError) as error:

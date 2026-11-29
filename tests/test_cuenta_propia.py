@@ -87,6 +87,29 @@ class PruebasCuentaPropia(unittest.TestCase):
         policy = json.loads(args[args.index("--assume-role-policy-document") + 1])
         self.assertEqual(policy["Statement"][0]["Principal"], {"Service": "ec2.amazonaws.com"})
 
+    def test_rol_de_la_lambda_solo_lanza_y_apaga_lo_del_proyecto(self):
+        politica = cuenta.politica_lambda(CONFIG)
+        acciones = {a for s in politica["Statement"] for a in ([s["Action"]] if isinstance(s["Action"], str) else s["Action"])}
+        self.assertNotIn("*", {a.split(":")[1] for a in acciones})
+        apagar = next(s for s in politica["Statement"] if s["Action"] == "elasticmapreduce:TerminateJobFlows")
+        self.assertEqual(apagar["Condition"]["StringEquals"]["aws:ResourceTag/Proyecto"], "minsadengue-bigdata")
+        pasar = next(s for s in politica["Statement"] if s["Action"] == "iam:PassRole")
+        self.assertEqual(pasar["Resource"], ["arn:aws:iam::123456789012:role/rol-lab",
+                                             "arn:aws:iam::123456789012:role/perfil-lab"])
+        leer = next(s for s in politica["Statement"] if s["Action"] == "s3:GetObject")
+        self.assertEqual(leer["Resource"], "arn:aws:s3:::minsadengue-prueba/codigo/*")
+        self.assertFalse([s for s in politica["Statement"] if s["Action"] in ("s3:PutObject", "iam:*")])
+
+    def test_rol_de_la_lambda_en_simulacion(self):
+        self.deploy.dry_run = True
+        llamadas = []
+        with patch.object(self.deploy, "aws", side_effect=lambda *a, **k: llamadas.append(a) or {}):
+            arn = cuenta.preparar_rol_lambda(self.deploy)
+        self.assertEqual(arn, "arn:aws:iam::123456789012:role/MinsaDengueLambdaSemanal")
+        self.assertEqual([a[1] for a in llamadas], ["get-role", "create-role", "put-role-policy"])
+        confianza = json.loads(llamadas[1][llamadas[1].index("--assume-role-policy-document") + 1])
+        self.assertEqual(confianza["Statement"][0]["Principal"], {"Service": "lambda.amazonaws.com"})
+
     def test_preparar_no_modifica_subred_proporcionada(self):
         with patch.object(self.deploy, "identidad"), patch.object(self.deploy, "aws") as aws:
             with self.assertRaisesRegex(ValueError, "redes ajenas"):
