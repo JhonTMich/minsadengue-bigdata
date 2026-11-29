@@ -78,6 +78,13 @@ class PruebasInfra(unittest.TestCase):
         nombres = [p["Name"] for p in d.pasos(CONFIG["BUCKET"], "abc", 8, "completa", ingesta=False)]
         self.assertEqual(nombres, [f.removesuffix(".py") for f in d.PASOS[1:]])
 
+    def test_fecha_de_ingesta_solo_va_al_paso_00(self):
+        lista = d.pasos(CONFIG["BUCKET"], "abc", 8, "carga", fecha_ingesta="2026-11-29")
+        self.assertEqual(lista[0]["Args"][-2:], ["--fecha-carga", "2026-11-29"])
+        self.assertTrue(all("--fecha-carga" not in p["Args"] for p in lista[1:]))
+        with self.assertRaises(ValueError):
+            d.pasos(CONFIG["BUCKET"], "abc", 8, "carga", fecha_ingesta="29/11/2026")
+
     def _lanzar(self, **estado):
         self.deploy.state.update(release="abc", **estado)
         with patch.object(self.deploy, "identidad"),              patch.object(self.deploy, "cluster", return_value=("j-a", {"Status": {"State": "WAITING"}})),              patch.object(self.deploy, "aws", return_value={"StepIds": ["s-1"]}) as aws:

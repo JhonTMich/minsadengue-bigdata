@@ -31,23 +31,30 @@ CORRIDAS = {"completa": PASOS, "carga": [p for p in PASOS if p != "paso_04_model
 TERMINALES = {"TERMINATED", "TERMINATED_WITH_ERRORS"}
 
 
+PERMITIDAS = {"AWS_REGION", "EXPECTED_ACCOUNT_ID", "BUCKET", "EMR_RELEASE", "INSTANCIA",
+              "NODOS_CORE", "ROL_SERVICIO_EMR", "PERFIL_INSTANCIA_EMR", "SUBNET_ID",
+              "IDLE_TIMEOUT", "SHUFFLE_PARTITIONS", "GLUE_DATABASE"}
+
+
 def cargar_config(path, requiere_infra=True):
     config = {}
-    permitidas = {"AWS_REGION", "EXPECTED_ACCOUNT_ID", "BUCKET", "EMR_RELEASE", "INSTANCIA",
-                  "NODOS_CORE", "ROL_SERVICIO_EMR", "PERFIL_INSTANCIA_EMR", "SUBNET_ID",
-                  "IDLE_TIMEOUT", "SHUFFLE_PARTITIONS", "GLUE_DATABASE"}
     for numero, linea in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
         linea = linea.strip()
         if not linea or linea.startswith("#"):
             continue
         clave, sep, valor = linea.partition("=")
-        if not sep or clave not in permitidas:
+        if not sep or clave not in PERMITIDAS:
             raise ValueError(f"Configuración inválida en línea {numero}; no guardar credenciales aquí.")
         config[clave] = valor.strip().strip('"\'')
+    return validar_config(config, requiere_infra, path)
+
+
+def validar_config(config, requiere_infra=True, origen="la configuración"):
+    """Mismas reglas para entorno.env y para las variables de entorno de la Lambda."""
     opcionales = {"GLUE_DATABASE"} if requiere_infra else {"GLUE_DATABASE", "SUBNET_ID"}
-    for clave in permitidas - opcionales:
+    for clave in PERMITIDAS - opcionales:
         if not config.get(clave):
-            raise ValueError(f"Completar {clave} en {path}.")
+            raise ValueError(f"Completar {clave} en {origen}.")
     if not re.fullmatch(r"\d{12}", config["EXPECTED_ACCOUNT_ID"]) or config["EXPECTED_ACCOUNT_ID"] == "000000000000":
         raise ValueError("EXPECTED_ACCOUNT_ID debe tener 12 dígitos.")
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", config["BUCKET"]):
@@ -86,15 +93,17 @@ def pasos_de(corrida, ingesta=True):
     return [p for p in CORRIDAS[corrida] if ingesta or p != PASO_INGESTA]
 
 
-def pasos(bucket, release, shuffle, corrida, prefijo="datalake", ingesta=True):
+def pasos(bucket, release, shuffle, corrida, prefijo="datalake", ingesta=True, fecha_ingesta=None):
+    """fecha_ingesta fija la fecha_carga de paso_00; por defecto es la del día en el clúster."""
     codigo = f"s3://{bucket}/codigo/{release}"
+    extra = {PASO_INGESTA: ["--fecha-carga", date.fromisoformat(fecha_ingesta).isoformat()]} if fecha_ingesta else {}
     return [
         {"Type": "CUSTOM_JAR", "Name": nombre.removesuffix(".py"), "ActionOnFailure": "TERMINATE_CLUSTER",
          "Jar": "command-runner.jar", "Args": [
              "spark-submit", "--master", "yarn", "--deploy-mode", "cluster",
              "--conf", "spark.yarn.submit.waitAppCompletion=true",
              "--py-files", f"{codigo}/pipeline.zip", f"{codigo}/{nombre}",
-             "--base", f"s3://{bucket}/{prefijo}", "--shuffle", str(shuffle)]}
+             "--base", f"s3://{bucket}/{prefijo}", "--shuffle", str(shuffle), *extra.get(nombre, [])]}
         for nombre in pasos_de(corrida, ingesta)
     ]
 
@@ -336,7 +345,7 @@ class Despliegue:
             self.guardar()
         print(resultado or "Simulación: create-cluster; no se creó infraestructura.")
 
-    def lanzar(self, corrida):
+    def lanzar(self, corrida, fecha_ingesta=None):
         self.identidad()
         cluster_id, cluster = self.cluster()
         if not self.dry_run and cluster["Status"]["State"] not in {"STARTING", "BOOTSTRAPPING", "RUNNING", "WAITING"}:
@@ -350,7 +359,7 @@ class Despliegue:
         ingesta = self.state.get("ingesta", "laptop" if self.state.get("cargas") else "nube") == "nube"
         resultado = self.aws("emr", "add-steps", "--cluster-id", cluster_id, "--steps",
                             json.dumps(pasos(self.c["BUCKET"], release, self.c["SHUFFLE_PARTITIONS"], corrida,
-                                             self.prefijo, ingesta)))
+                                             self.prefijo, ingesta, fecha_ingesta)))
         if not self.dry_run:
             self.state["step_ids"] = resultado["StepIds"]
             self.state["corrida"] = corrida
@@ -411,7 +420,8 @@ class Despliegue:
                     raise
                 print(f"No se pudo solicitar el apagado: {error}. Revisar EMR en la consola.", file=sys.stderr)
 
-    def todo(self, base, fecha=None, corrida="carga", horas=1, max_usd=2, tarifas=None, timeout=3600):
+    def todo(self, base, fecha=None, corrida="carga", horas=1, max_usd=2, tarifas=None, timeout=3600,
+             fecha_ingesta=None):
         """bucket, subir, cluster, lanzar, esperar y catalogo en orden. Sin fecha, los datos los
         descarga paso_00 en el clúster; con fecha, se sube la carga local. Se puede repetir:
         reutiliza el clúster activo y no reenvía pasos ya enviados. Siempre solicita el apagado."""
@@ -422,7 +432,7 @@ class Despliegue:
             if self.state.get("step_ids") and not self.dry_run:
                 print("Pasos ya enviados a este clúster; se retoma la supervisión.")
             else:
-                self.lanzar(corrida)
+                self.lanzar(corrida, fecha_ingesta)
         except BaseException:
             try:
                 self.apagar()
@@ -454,6 +464,7 @@ def main():
     parser.add_argument("--fecha-carga", help="subir/todo: carga Raw armada en la laptop; sin ella, paso_00 descarga las fuentes en la nube")
     parser.add_argument("--corrida", choices=list(CORRIDAS),
                         help="lanzar: completa (pasos 0 a 5, entrena) o carga (0, 1, 2, 3 y 5, modelo vigente); el 0 solo sin --fecha-carga")
+    parser.add_argument("--fecha-ingesta", help="lanzar/todo sin --fecha-carga: fecha_carga que usa paso_00 (por defecto, hoy en el clúster)")
     parser.add_argument("--timeout", type=int, default=3600)
     parser.add_argument("--horas", type=float, default=1, help="Duración total prevista, incluido arranque y apagado.")
     parser.add_argument("--max-usd", type=float, default=2, help="Umbral para la estimación parcial; NO es un límite de facturación.")
@@ -466,6 +477,8 @@ def main():
         parser.error(f"{args.accion} requiere --corrida completa o --corrida carga")
     if args.accion == "costos" and not args.desde:
         parser.error("costos requiere --desde AAAA-MM-DD")
+    if args.fecha_ingesta and args.fecha_carga:
+        parser.error("--fecha-ingesta es para la ingesta en la nube; no usarla con --fecha-carga")
     if args.timeout <= 0:
         parser.error("--timeout debe ser positivo")
     if not 0 < args.horas <= 24 or not 0 < args.max_usd < float("inf"):
@@ -486,7 +499,7 @@ def main():
         elif args.accion == "estimar":
             estimar(deployment, args.horas, args.tarifas)
         elif args.accion == "lanzar":
-            deployment.lanzar(args.corrida)
+            deployment.lanzar(args.corrida, args.fecha_ingesta)
         elif args.accion == "esperar":
             deployment.esperar(args.timeout)
         elif args.accion == "benchmark":
@@ -499,7 +512,8 @@ def main():
             costo_real(deployment, date.fromisoformat(args.desde).isoformat(), date.fromisoformat(hasta).isoformat())
         elif args.accion == "todo":
             deployment.todo(args.base_local, args.fecha_carga, args.corrida, args.horas,
-                            args.max_usd, args.tarifas, args.timeout)
+                            args.max_usd, args.tarifas, args.timeout,
+                            fecha_ingesta=args.fecha_ingesta)
         else:
             getattr(deployment, args.accion)()
     except (ValueError, OSError, ErrorAWS, subprocess.SubprocessError, TimeoutError) as error:
