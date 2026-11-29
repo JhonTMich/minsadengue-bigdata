@@ -289,6 +289,34 @@ EC2 ya escribe en `datalake/*` y la subred pública da salida a internet.
 reemplaza en cada carga. Hasta ahora los años entraron completos (2024 y 2025); el
 caso de un año parcial no se ha corrido en AWS.
 
+## 6c. Corrida semanal con Lambda y EventBridge
+
+```bash
+python nube/infra/desplegar.py subir                 # código, sin datos
+python nube/infra/desplegar.py programar             # rol, Lambda y regla semanal
+python nube/infra/desplegar.py programar --pausar    # deja la regla desactivada
+```
+
+`programar` crea el rol `MinsaDengueLambdaSemanal`, la función `minsadengue-semanal`
+(Python 3.12) y la regla `cron(0 11 ? * MON *)`, lunes 06:00 en Lima. Se puede repetir:
+actualiza función y regla. Usa el código publicado por el último `subir` y se detiene si
+el pipeline local cambió desde entonces.
+
+La Lambda no espera a EMR: crea el clúster con los pasos incluidos y
+`KeepJobFlowAliveWhenNoSteps=False`, así que EMR lo apaga al terminar o si falla un
+paso. Antes comprueba la cuenta, que el código esté en S3 y que no haya otro clúster
+del proyecto activo; si uno lleva más de `MAX_HORAS` (3), lo apaga. El rol solo puede
+crear EMR con los dos roles del proyecto, apagar clústeres con sus etiquetas, leer
+`codigo/*` y escribir sus logs. Athena no necesita repetir `catalogo`: las tablas
+usan partition projection.
+
+Invocación manual, por ejemplo para una demostración:
+
+```bash
+aws lambda invoke --function-name minsadengue-semanal --cli-binary-format raw-in-base64-out \
+  --payload '{"fecha_ingesta": "2026-11-30"}' respuesta.json
+```
+
 ## 7. Catálogo de Gold en Athena
 
 Con Gold ya escrito en S3, sin clúster encendido:
