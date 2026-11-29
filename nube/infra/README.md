@@ -274,6 +274,13 @@ python nube/infra/desplegar.py todo --corrida carga
    `raw/clima/fecha_carga=<hoy>` y luego a `raw/dengue/fecha_carga=<hoy>`. Si falla
    a mitad, Bronze no ve una carga incompleta.
 
+`--fecha-ingesta AAAA-MM-DD` fija la `fecha_carga` del paso (por defecto, el día UTC
+en el clúster); sirve si ese día ya tiene una carga manual. La fecha real de
+descarga queda en `fuente_minsa.json`. Primera corrida real (`--fecha-ingesta
+2026-11-29`, clúster `j-01909311KDZ1M0H7F24Z`, 11.5 min): el portal respondió desde
+AWS, descarga en 62 s, carga 2025 con 35 853 registros y 7 049 días de clima;
+dengue sin años afectados en Silver, 185 alertas, igual que la carga manual.
+
 Repetir el mismo día no descarga de nuevo. Si en Raw queda clima sin dengue para
 una fecha, el paso se detiene y pide revisarlo. No necesita permisos nuevos: el rol
 EC2 ya escribe en `datalake/*` y la subred pública da salida a internet.
