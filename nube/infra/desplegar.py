@@ -455,8 +455,8 @@ class Despliegue:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("accion", choices=["preparar", "estimar", "comprobar", "bucket", "subir", "cluster", "lanzar", "estado", "esperar", "evidencias", "apagar", "catalogo", "todo", "benchmark", "costos"],
-                        help="todo: bucket, subir, cluster, lanzar, esperar (apaga) y catalogo; benchmark: histórico con 2 y 4 nodos en bases separadas; costos: costo real en Cost Explorer")
+    parser.add_argument("accion", choices=["preparar", "estimar", "comprobar", "bucket", "subir", "cluster", "lanzar", "estado", "esperar", "evidencias", "apagar", "catalogo", "todo", "benchmark", "costos", "programar"],
+                        help="todo: bucket, subir, cluster, lanzar, esperar (apaga) y catalogo; benchmark: histórico con 2 y 4 nodos en bases separadas; costos: costo real en Cost Explorer; programar: Lambda y regla semanal de EventBridge")
     parser.add_argument("--config", type=Path, default=ROOT / "nube/config/entorno.env")
     parser.add_argument("--salida", type=Path, default=ROOT / "output/aws")
     parser.add_argument("--dry-run", action="store_true", help="No invoca AWS; puede crear el ZIP local.")
@@ -466,6 +466,8 @@ def main():
                         help="lanzar: completa (pasos 0 a 5, entrena) o carga (0, 1, 2, 3 y 5, modelo vigente); el 0 solo sin --fecha-carga")
     parser.add_argument("--fecha-ingesta", help="lanzar/todo sin --fecha-carga: fecha_carga que usa paso_00 (por defecto, hoy en el clúster)")
     parser.add_argument("--timeout", type=int, default=3600)
+    parser.add_argument("--cron", default="cron(0 11 ? * MON *)", help="programar: horario de EventBridge en UTC (por defecto, lunes 06:00 en Lima)")
+    parser.add_argument("--pausar", action="store_true", help="programar: deja la regla de EventBridge desactivada")
     parser.add_argument("--horas", type=float, default=1, help="Duración total prevista, incluido arranque y apagado.")
     parser.add_argument("--max-usd", type=float, default=2, help="Umbral para la estimación parcial; NO es un límite de facturación.")
     parser.add_argument("--tarifas", type=Path, help="JSON de tarifas revisadas para calcular sin consultar Pricing API.")
@@ -493,6 +495,9 @@ def main():
         elif args.accion == "preparar":
             from cuenta_propia import preparar
             preparar(deployment)
+        elif args.accion == "programar":
+            from programar import programar
+            programar(deployment, args.corrida or "carga", args.cron, args.pausar, paquete()[1])
         elif args.accion == "catalogo":
             from catalogo import catalogo
             catalogo(deployment)
