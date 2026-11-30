@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Alerta temprana de dengue · Perú</title>
+  <meta name="description" content="Prototipo académico: probabilidad de brote de dengue por departamento en las próximas cuatro semanas, con datos del MINSA y NASA POWER procesados en AWS.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232a78d6'/%3E%3Cpath d='M16 6c4 6 7 9.5 7 13a7 7 0 0 1-14 0c0-3.5 3-7 7-13z' fill='%23fff'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="estilos.css">
+</head>
+<body>
+  <a class="saltar" href="#contenido">Ir al contenido</a>
+
+  <header class="cabecera">
+    <div class="contenedor cabecera__fila">
+      <div>
+        <p class="sobretitulo">Universidad Privada Antenor Orrego · Big Data y Analítica · Grupo 13</p>
+        <h1>Alerta temprana de dengue en Perú</h1>
+        <p class="bajada">Probabilidad de que un departamento tenga al menos una semana de brote en las
+          próximas cuatro semanas, estimada con Spark MLlib a partir de la vigilancia del MINSA y el clima de NASA POWER.</p>
+      </div>
+      <dl class="cabecera__meta" id="meta">
+        <div><dt>Última semana con datos</dt><dd id="meta-semana">—</dd></div>
+        <div><dt>Datos generados</dt><dd id="meta-generado">—</dd></div>
+        <div><dt>Modelo vigente</dt><dd id="meta-modelo">—</dd></div>
+      </dl>
+    </div>
+  </header>
+
+  <div class="contenedor">
+    <p class="aviso" role="note"><strong>Prototipo académico.</strong> No es un servicio oficial del MINSA ni una herramienta
+      validada para decisiones sanitarias. La probabilidad no está calibrada y, con el umbral actual, el modelo emite muchas
+      falsas alarmas en años de pocos casos.</p>
+  </div>
+
+  <main id="contenido" class="contenedor">
+    <div id="error" class="error" hidden></div>
+
+    <section aria-labelledby="t-resumen" class="seccion">
+      <h2 id="t-resumen" class="visualmente-oculto">Resumen de la semana</h2>
+      <div class="kpis" id="kpis">
+        <div class="kpi esqueleto"></div><div class="kpi esqueleto"></div>
+        <div class="kpi esqueleto"></div><div class="kpi esqueleto"></div>
+      </div>
+    </section>
+
+    <section aria-labelledby="t-mapa" class="seccion">
+      <div class="seccion__cabeza">
+        <h2 id="t-mapa">Riesgo por departamento</h2>
+        <p class="nota" id="nota-mapa">Semana epidemiológica más reciente procesada por el pipeline.</p>
+      </div>
+      <div class="rejilla-mapa">
+        <figure class="tarjeta mapa">
+          <figcaption class="tarjeta__titulo">Mapa esquemático: un cuadro por departamento, ubicado según su posición aproximada</figcaption>
+          <div class="mosaico" id="mosaico" role="list" aria-label="Departamentos del Perú"></div>
+          <div class="leyenda-mapa">
+            <div class="escala">
+              <span class="escala__barra" aria-hidden="true"></span>
+              <span class="escala__marcas"><span>0 %</span><span>50 %</span><span>100 %</span></span>
+              <span class="escala__titulo">Probabilidad de brote en 4 semanas</span>
+            </div>
+            <ul class="claves">
+              <li><span class="icono-alerta" aria-hidden="true">▲</span> Alerta: probabilidad ≥ umbral</li>
+              <li><span class="muestra muestra--sin" aria-hidden="true"></span> Sin modelo (menos de 1 000 casos)</li>
+            </ul>
+          </div>
+        </figure>
+        <div class="tarjeta tabla-contenedor">
+          <div class="tarjeta__titulo">Ranking de la semana</div>
+          <table class="tabla" id="ranking">
+            <thead><tr><th scope="col">Departamento</th><th scope="col">Probabilidad</th>
+              <th scope="col" class="num">Casos</th><th scope="col" class="num">Canal endémico</th><th scope="col">Estado</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="t-detalle" class="seccion">
+      <div class="seccion__cabeza seccion__cabeza--controles">
+        <div>
+          <h2 id="t-detalle">Historia de un departamento</h2>
+          <p class="nota">Elige un departamento en el mapa, en el ranking o aquí.</p>
+        </div>
+        <div class="controles">
+          <label class="selector">
+            <span class="visualmente-oculto">Departamento</span>
+            <select id="selector-dep"></select>
+          </label>
+          <div class="segmentado" role="group" aria-label="Periodo" data-rango="detalle">
+            <button type="button" data-valor="2">2 años</button>
+            <button type="button" data-valor="5">5 años</button>
+            <button type="button" data-valor="todo">Todo</button>
+          </div>
+        </div>
+      </div>
+      <div class="kpis kpis--compactos" id="kpis-dep"></div>
+      <div class="tarjeta">
+        <div class="grafico-cabeza">
+          <div class="tarjeta__titulo">Casos semanales frente al canal endémico</div>
+          <ul class="leyenda">
+            <li><span class="clave-linea clave-linea--s1"></span>Casos notificados</li>
+            <li><span class="clave-linea clave-linea--ref"></span>Canal endémico (Q3 de los 5 años previos)</li>
+          </ul>
+        </div>
+        <div class="grafico" id="g-casos"></div>
+        <div class="grafico-cabeza grafico-cabeza--sep">
+          <div class="tarjeta__titulo">Probabilidad de brote en las 4 semanas siguientes</div>
+          <ul class="leyenda">
+            <li><span class="clave-linea clave-linea--s2"></span>Probabilidad del modelo</li>
+            <li><span class="clave-linea clave-linea--umbral"></span>Umbral de alerta</li>
+            <li><span class="clave-bloque clave-bloque--alerta"></span>Alerta emitida</li>
+            <li><span class="clave-bloque clave-bloque--brote"></span>Brote vigente</li>
+          </ul>
+        </div>
+        <div class="grafico" id="g-prob"></div>
+        <details class="datos">
+          <summary>Ver las últimas 12 semanas en tabla</summary>
+          <table class="tabla" id="tabla-dep"></table>
+        </details>
+      </div>
+    </section>
+
+    <section aria-labelledby="t-nacional" class="seccion">
+      <div class="seccion__cabeza seccion__cabeza--controles">
+        <div>
+          <h2 id="t-nacional">Evolución nacional</h2>
+          <p class="nota">Suma de los 19 departamentos modelados (≈ 99.9 % de los casos registrados).</p>
+        </div>
+        <div class="segmentado" role="group" aria-label="Periodo" data-rango="nacional">
+          <button type="button" data-valor="2">2 años</button>
+          <button type="button" data-valor="5">5 años</button>
+          <button type="button" data-valor="todo">Todo</button>
+        </div>
+      </div>
+      <div class="tarjeta">
+        <div class="tarjeta__titulo">Casos notificados por semana</div>
+        <div class="grafico" id="g-nac-casos"></div>
+        <div class="tarjeta__titulo grafico-cabeza--sep">Departamentos en alerta por semana</div>
+        <div class="grafico" id="g-nac-alerta"></div>
+      </div>
+    </section>
+
+    <section aria-labelledby="t-desempeno" class="seccion">
+      <div class="seccion__cabeza">
+        <h2 id="t-desempeno">¿Qué tan bien funciona?</h2>
+        <p class="nota" id="nota-desempeno">Semanas que el modelo nunca vio al entrenar.</p>
+      </div>
+      <div class="rejilla-2">
+        <div class="tarjeta tabla-contenedor">
+          <div class="tarjeta__titulo">Fuera de entrenamiento: modelo frente a persistencia</div>
+          <table class="tabla" id="tabla-desempeno"></table>
+          <p class="nota nota--tabla"><b>Persistencia</b> = predecir que la situación de esta semana continúa (referencia mínima a superar).
+            <b>Sin brote vigente</b> = solo semanas sin brote en curso: la parte difícil, la de anticipar.</p>
+        </div>
+        <div class="tarjeta tabla-contenedor">
+          <div class="tarjeta__titulo">Validación al entrenar: modelos comparados</div>
+          <table class="tabla" id="tabla-validacion"></table>
+          <p class="nota nota--tabla">★ modelo elegido: mayor precisión promedio en semanas sin brote vigente.</p>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="t-como" class="seccion">
+      <div class="seccion__cabeza">
+        <h2 id="t-como">Cómo se produce esta página</h2>
+        <p class="nota">Arquitectura medallion en AWS. Cada carga nueva se procesa sin reprocesar el histórico.</p>
+      </div>
+      <ol class="flujo" aria-label="Flujo de datos">
+        <li><b>Fuentes</b><span>CSV de vigilancia MINSA · API diaria NASA POWER</span></li>
+        <li><b>S3 · Raw y Bronze</b><span>Una carpeta por carga, texto con linaje</span></li>
+        <li><b>Silver</b><span>Tipos, calidad y clima semanal (Spark en EMR)</span></li>
+        <li><b>Gold</b><span>Panel departamento × semana epidemiológica</span></li>
+        <li><b>Spark MLlib</b><span>Modelo versionado, puntúa solo semanas nuevas</span></li>
+        <li><b>Alertas</b><span>Glue + Athena + Grafana, y esta web (paso 6)</span></li>
+      </ol>
+      <div class="tarjeta tabla-contenedor">
+        <div class="tarjeta__titulo">Cargas procesadas</div>
+        <table class="tabla" id="tabla-cargas"></table>
+      </div>
+    </section>
+  </main>
+
+  <footer class="pie">
+    <div class="contenedor">
+      <p>Fuentes: <a href="https://www.datosabiertos.gob.pe/dataset/vigilancia-epidemiol%C3%B3gica-de-dengue">Vigilancia epidemiológica de dengue, CDC Perú / MINSA</a>
+        · <a href="https://power.larc.nasa.gov/">NASA POWER</a>.
+        Brote: casos por encima del Q3 de la misma semana en los 5 años previos y al menos 5 casos.</p>
+      <p>Arenas Arriaga, Johan Michael · Campos Acevedo, Gianfranco · Docente: Ing. Armando Javier Caballero Alvarado · 2026-20</p>
+    </div>
+  </footer>
+
+  <div class="tooltip" id="tooltip" role="status" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>
