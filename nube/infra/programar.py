@@ -95,7 +95,7 @@ def programar(deploy, corrida="carga", cron=CRON_PREDETERMINADO, pausar=False, p
 
     estado = "DISABLED" if pausar else "ENABLED"
     regla = deploy.aws("events", "put-rule", "--name", REGLA, "--schedule-expression", cron, "--state", estado,
-                       "--description", "Corrida semanal del pipeline de dengue (paso_00 a paso_05)",
+                       "--description", "Corrida semanal del pipeline de dengue (paso_00 a paso_06)",
                        "--tags", json.dumps(etiquetas(deploy.c["BUCKET"])[:2]))
     regla_arn = regla.get("RuleArn") or (
         f"arn:aws:events:{deploy.c['AWS_REGION']}:{deploy.c['EXPECTED_ACCOUNT_ID']}:rule/{REGLA}")

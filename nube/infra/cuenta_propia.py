@@ -15,7 +15,12 @@ def etiquetas(bucket):
 
 def politica_ec2(bucket):
     arn = f"arn:aws:s3:::{bucket}"
+    # paso_06 escribe los JSON agregados en el sitio público; solo bajo datos/ de <BUCKET>-web.
+    web = f"arn:aws:s3:::{bucket}-web"
     return {"Version": "2012-10-17", "Statement": [
+        {"Effect": "Allow", "Action": ["s3:ListBucket", "s3:GetBucketLocation"], "Resource": web},
+        {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject",
+            "s3:AbortMultipartUpload"], "Resource": f"{web}/datos/*"},
         {"Effect": "Allow", "Action": ["s3:ListBucket", "s3:GetBucketLocation", "s3:GetBucketVersioning",
             "s3:ListBucketMultipartUploads"], "Resource": arn},
         {"Effect": "Allow", "Action": ["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject",
@@ -78,6 +83,18 @@ def _rol(deploy, nombre, servicio):
             raise ValueError(f"El rol {nombre} ya existe y no pertenece a este proyecto/bucket.")
         if rol["AssumeRolePolicyDocument"] != confianza(servicio):
             raise ValueError(f"El rol {nombre} tiene una confianza distinta; revisar IAM.")
+
+
+def actualizar_politica_datos(deploy):
+    """Reescribe solo la política de datos del rol EC2 de EMR, sin recrear roles ni red.
+    Lo usa `desplegar.py web` para que paso_06 pueda escribir en el sitio."""
+    nombre = deploy.c["PERFIL_INSTANCIA_EMR"]
+    rol = deploy.aws("iam", "get-role", "--role-name", nombre).get("Role", {})
+    tags = {t["Key"]: t["Value"] for t in rol.get("Tags", [])}
+    if not deploy.dry_run and (tags.get("Proyecto") != PROYECTO or tags.get("Bucket") != deploy.c["BUCKET"]):
+        raise ValueError(f"El rol {nombre} no pertenece a este proyecto/bucket; ejecutar preparar.")
+    deploy.aws("iam", "put-role-policy", "--role-name", nombre, "--policy-name", "MinsaDengueDatos",
+               "--policy-document", json.dumps(politica_ec2(deploy.c["BUCKET"])))
 
 
 def preparar_roles(deploy):
