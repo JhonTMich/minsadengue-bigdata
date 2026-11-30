@@ -58,6 +58,9 @@ flowchart LR
     AL --> Q
     DIM --> Q
     Q --> T[Grafana Cloud]
+    AL --> WJ[paso_06: JSON agregados]
+    G --> WJ
+    WJ --> WEB[Web pública: S3 sitio estático]
 ```
 
 | Pieza | Desarrollo (local) | Despliegue (AWS) |
@@ -70,6 +73,7 @@ flowchart LR
 | Catálogo | — | AWS Glue Data Catalog |
 | Consulta | — | Amazon Athena: 5 tablas y 5 vistas de indicadores |
 | Tablero | — | Grafana Cloud conectado a Athena con un rol IAM de solo lectura (Grafana Assume Role), en `nube/tablero/grafana/` |
+| Web pública | `scripts/servir_web.py` (vista previa) | `nube/web/` en el bucket `<BUCKET>-web`, sitio estático; `paso_06_web` le escribe los JSON en cada corrida |
 
 | Capa | Ruta bajo `data/` | Contrato |
 |---|---|---|
@@ -131,7 +135,7 @@ python -m unittest discover -s tests          # infraestructura y umbral; las de
 docker compose exec -T -w /home/jovyan/work pyspark-notebook python -m unittest discover -s tests   # todas
 ```
 
-GitHub Actions (`.github/workflows/pruebas.yml`) corre en cada push a `main` y en cada pull request: las pruebas de infraestructura con el despliegue simulado (`todo --dry-run`, sin credenciales) y los pasos 1 a 5 sobre la muestra con Spark 3.5.0, seguidos de todas las pruebas.
+GitHub Actions (`.github/workflows/pruebas.yml`) corre en cada push a `main` y en cada pull request: las pruebas de infraestructura con el despliegue simulado (`todo --dry-run`, sin credenciales) y los pasos 1 a 6 sobre la muestra con Spark 3.5.0, seguidos de todas las pruebas.
 
 Validación local (18/11/2026), con Spark 3.5.0 en `local[2]`:
 
@@ -156,7 +160,9 @@ Se usa una cuenta AWS propia del grupo, pues no se dispone de Learner Lab univer
 | `carga` con ingesta en la nube (`paso_00`, 2026-11-29) | El clúster descargó el MINSA (112 MB en 62 s) y NASA POWER; 35 853 registros de 2025, sin cambios en Silver, 185 alertas: igual que la carga manual; clúster de 11.5 minutos |
 | Lambda semanal invocada a mano (2026-11-29, fecha 2026-11-30) | Lanzó el clúster con los pasos 0, 1, 2, 3 y 5 y EMR lo apagó solo («Steps completed», 9 minutos); el MINSA no había publicado cambios (mismo sha256 que la carga 2026-11-29), así que no se creó carga y Bronze no tuvo nada nuevo |
 
-**Automatización sin laptop.** EventBridge invoca cada lunes a las 6:00 (Lima) la Lambda `minsadengue-semanal`, que crea el clúster con los pasos 0, 1, 2, 3 y 5 y lo deja apagarse solo al terminar. `paso_00_ingesta` descarga en el clúster la publicación vigente del MINSA (la URL se pide a la API del portal) y el clima de NASA POWER; si el MINSA no publicó cambios (mismo sha256), no se crea carga. La Lambda no lanza si hay otro clúster del proyecto activo y apaga uno que lleve más de 3 horas. Se despliega con `desplegar.py programar` (ver [la guía](nube/infra/README.md), secciones 6b y 6c).
+**Automatización sin laptop.** EventBridge invoca cada lunes a las 6:00 (Lima) la Lambda `minsadengue-semanal`, que crea el clúster con los pasos 0, 1, 2, 3, 5 y 6 y lo deja apagarse solo al terminar. `paso_00_ingesta` descarga en el clúster la publicación vigente del MINSA (la URL se pide a la API del portal) y el clima de NASA POWER; si el MINSA no publicó cambios (mismo sha256), no se crea carga. La Lambda no lanza si hay otro clúster del proyecto activo y apaga uno que lleve más de 3 horas. Se despliega con `desplegar.py programar` (ver [la guía](nube/infra/README.md), secciones 6b y 6c).
+
+**Web pública.** `paso_06_web` cierra cada corrida exportando Gold a JSON pequeños (unos 1.5 MB en total: resumen y una serie por departamento) y `desplegar.py web` publica `nube/web/` en un bucket S3 aparte con alojamiento de sitio estático. La página muestra el riesgo de la última semana procesada en un mapa esquemático y un ranking, la historia de cada departamento (casos frente al canal endémico, probabilidad, alertas y brotes), la evolución nacional, el desempeño fuera de entrenamiento frente a la persistencia y las cargas procesadas. Como la Lambda semanal corre el paso 6, la web se actualiza sin la laptop. Detalle y vista previa local en [la guía](nube/infra/README.md), sección 7b.
 
 **Benchmark con 2 y 4 nodos** (histórico completo desde Raw, en bases separadas, una repetición): los pasos tardaron 373 s con 2 nodos y 335 s con 4 (−10 %), pero el arranque fue más largo con 4 nodos (254 s frente a 224 s) y la vida del clúster quedó igual (unos 12 minutos), con el doble de costo (0.20 frente a 0.10 USD estimados). Con este volumen domina el costo fijo de Spark; se mantiene la configuración de 2 nodos. El entrenamiento es el único paso que escala algo (−19 %).
 

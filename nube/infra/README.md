@@ -335,6 +335,46 @@ Ejecuta `nube/sql/01_tablas.sql` (base de datos de Glue `GLUE_DATABASE`, por def
 `output/aws/athena/catalogo.json`. Se puede repetir: las tablas usan `IF NOT EXISTS` y
 las vistas `CREATE OR REPLACE`.
 
+## 7b. Web pública en S3
+
+La web es un sitio estático (`nube/web/`: HTML, CSS y JS sin dependencias externas) que
+lee JSON pequeños. Los genera `paso_06_web`, el último paso de cada corrida, desde Gold:
+`datos/resumen.json` (semana más reciente, ranking, serie nacional, desempeño fuera de
+entrenamiento, validación y cargas) y `datos/departamentos/<cod_dep>.json` (la serie
+semanal de cada departamento). Solo contiene conteos agregados por departamento y semana,
+probabilidades y métricas; ningún registro individual.
+
+```bash
+python nube/infra/desplegar.py subir             # sube paso_06 con el resto del código
+python nube/infra/desplegar.py web --dry-run
+python nube/infra/desplegar.py web               # crea o actualiza el sitio e imprime la URL
+python nube/infra/desplegar.py programar         # la Lambda semanal usa el código nuevo
+```
+
+`web` crea un bucket aparte, `<BUCKET>-web`, y deja el de datos como estaba (privado,
+con el bloqueo de acceso público completo). En el bucket del sitio: cifrado SSE-S3, lectura
+pública solo por política (`s3:GetObject`; las ACL públicas siguen bloqueadas),
+alojamiento de sitio web con `index.html`, y la política del rol EC2 de EMR ampliada para
+escribir solo en `<BUCKET>-web/datos/*`. Después sube la web y copia los JSON que ya estén
+en `datalake/web/datos`. Se puede repetir. Si la cuenta tiene activado Block Public Access a
+nivel de cuenta, el comando se detiene y explica qué opción desactivar; no la cambia por
+su cuenta.
+
+Desde entonces, cada corrida (manual o semanal) escribe los JSON en
+`datalake/web/datos` y los copia al sitio, así que la web se actualiza sola, sin la
+laptop. Si el bucket del sitio todavía no existe, `paso_06_web` solo escribe en el datalake y
+lo registra en su evidencia (`sitio_publicado: false`). El sitio usa la URL HTTP de S3
+(`http://<BUCKET>-web.s3-website-<región>.amazonaws.com`). Para HTTPS o un dominio propio
+se puede poner CloudFront delante, pero no es necesario para el entregable.
+
+Vista previa local, sin Spark (lee Gold de `data/_nube` con pandas, con la misma lógica
+que `paso_06_web`):
+
+```bash
+python scripts/exportar_web_local.py --base data/_nube
+python scripts/servir_web.py --base data/_nube      # http://127.0.0.1:8000/
+```
+
 ## 8. Benchmark y costo real
 
 ```bash
