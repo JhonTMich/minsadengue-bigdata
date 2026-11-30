@@ -72,7 +72,7 @@ class PruebasInfra(unittest.TestCase):
     def test_corrida_de_carga_no_reentrena(self):
         nombres = [p["Name"] for p in d.pasos(CONFIG["BUCKET"], "abc", 8, "carga")]
         self.assertEqual(nombres, ["paso_00_ingesta", "paso_01_bronze", "paso_02_silver", "paso_03_gold",
-                                   "paso_05_alertas"])
+                                   "paso_05_alertas", "paso_06_web"])
 
     def test_carga_desde_la_laptop_omite_la_ingesta_en_la_nube(self):
         nombres = [p["Name"] for p in d.pasos(CONFIG["BUCKET"], "abc", 8, "completa", ingesta=False)]
@@ -116,10 +116,10 @@ class PruebasInfra(unittest.TestCase):
         self.deploy.state["release"] = "abc"
         with patch.object(self.deploy, "identidad"), \
              patch.object(self.deploy, "cluster", return_value=("j-a", {"Status": {"State": "WAITING"}})), \
-             patch.object(self.deploy, "aws", return_value={"StepIds": ["s-0", "s-1", "s-2", "s-3", "s-5"]}) as aws:
+             patch.object(self.deploy, "aws", return_value={"StepIds": ["s-0", "s-1", "s-2", "s-3", "s-5", "s-6"]}) as aws:
             self.deploy.lanzar("carga")
         args = aws.call_args.args
-        self.assertEqual(len(json.loads(args[args.index("--steps") + 1])), 5)
+        self.assertEqual(len(json.loads(args[args.index("--steps") + 1])), 6)
         self.assertEqual(self.deploy.state["corrida"], "carga")
 
     def test_creacion_registra_id_y_configura_dos_nodos_con_logs(self):

@@ -1,4 +1,4 @@
-"""S3 y EMR para el pipeline (pasos 0 a 5). Solo requiere Python y AWS CLI v2."""
+"""S3 y EMR para el pipeline (pasos 0 a 6) y el sitio web estático. Solo requiere Python y AWS CLI v2."""
 
 import argparse
 import hashlib
@@ -20,10 +20,12 @@ ROOT = Path(__file__).resolve().parents[2]
 PIPELINE = ROOT / "nube/pipeline"
 INGESTA = ROOT / "nube/ingesta"
 BOOTSTRAP = Path(__file__).resolve().parent / "bootstrap_python.sh"
-MODULOS = ["__init__.py", "comun.py", "variables.py", "metricas.py"]
+MODULOS = ["__init__.py", "comun.py", "variables.py", "metricas.py", "web_datos.py"]
 INGESTA_MODULOS = ["__init__.py", "descargar_minsa.py", "descargar_clima.py", "dividir_cargas.py", "preparar_carga.py"]
 PASO_INGESTA = "paso_00_ingesta.py"
-PASOS = [PASO_INGESTA, "paso_01_bronze.py", "paso_02_silver.py", "paso_03_gold.py", "paso_04_modelo.py", "paso_05_alertas.py"]
+PASO_WEB = "paso_06_web.py"
+PASOS = [PASO_INGESTA, "paso_01_bronze.py", "paso_02_silver.py", "paso_03_gold.py", "paso_04_modelo.py",
+         "paso_05_alertas.py", PASO_WEB]
 FILES = MODULOS + PASOS
 # completa: primera carga o reentrenamiento. carga: datos nuevos con el modelo vigente.
 # paso_00 descarga las fuentes en la nube; se omite si la carga se subió desde la laptop.
@@ -89,6 +91,14 @@ def paquete():
     return datos, hashlib.sha256(datos).hexdigest()
 
 
+def bucket_web(bucket):
+    """Bucket público del sitio: separado del de datos, que sigue privado."""
+    nombre = f"{bucket}-web"
+    if len(nombre) > 63:
+        raise ValueError("BUCKET debe tener como máximo 59 caracteres para crear también <BUCKET>-web.")
+    return nombre
+
+
 def pasos_de(corrida, ingesta=True):
     return [p for p in CORRIDAS[corrida] if ingesta or p != PASO_INGESTA]
 
@@ -97,6 +107,8 @@ def pasos(bucket, release, shuffle, corrida, prefijo="datalake", ingesta=True, f
     """fecha_ingesta fija la fecha_carga de paso_00; por defecto es la del día en el clúster."""
     codigo = f"s3://{bucket}/codigo/{release}"
     extra = {PASO_INGESTA: ["--fecha-carga", date.fromisoformat(fecha_ingesta).isoformat()]} if fecha_ingesta else {}
+    # paso_06 publica en el sitio solo si `desplegar.py web` ya creó su bucket.
+    extra[PASO_WEB] = ["--publicar", f"s3://{bucket_web(bucket)}/datos"]
     return [
         {"Type": "CUSTOM_JAR", "Name": nombre.removesuffix(".py"), "ActionOnFailure": "TERMINATE_CLUSTER",
          "Jar": "command-runner.jar", "Args": [
@@ -455,8 +467,8 @@ class Despliegue:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("accion", choices=["preparar", "estimar", "comprobar", "bucket", "subir", "cluster", "lanzar", "estado", "esperar", "evidencias", "apagar", "catalogo", "todo", "benchmark", "costos", "programar"],
-                        help="todo: bucket, subir, cluster, lanzar, esperar (apaga) y catalogo; benchmark: histórico con 2 y 4 nodos en bases separadas; costos: costo real en Cost Explorer; programar: Lambda y regla semanal de EventBridge")
+    parser.add_argument("accion", choices=["preparar", "estimar", "comprobar", "bucket", "subir", "cluster", "lanzar", "estado", "esperar", "evidencias", "apagar", "catalogo", "todo", "benchmark", "costos", "programar", "web"],
+                        help="todo: bucket, subir, cluster, lanzar, esperar (apaga) y catalogo; benchmark: histórico con 2 y 4 nodos en bases separadas; costos: costo real en Cost Explorer; programar: Lambda y regla semanal de EventBridge; web: crea o actualiza el sitio público <BUCKET>-web")
     parser.add_argument("--config", type=Path, default=ROOT / "nube/config/entorno.env")
     parser.add_argument("--salida", type=Path, default=ROOT / "output/aws")
     parser.add_argument("--dry-run", action="store_true", help="No invoca AWS; puede crear el ZIP local.")
@@ -486,7 +498,7 @@ def main():
     if not 0 < args.horas <= 24 or not 0 < args.max_usd < float("inf"):
         parser.error("Usar 0 < --horas <= 24 y --max-usd positivo y finito")
     try:
-        requiere_infra = args.accion not in {"preparar", "estimar", "bucket", "subir", "catalogo", "costos"}
+        requiere_infra = args.accion not in {"preparar", "estimar", "bucket", "subir", "catalogo", "costos", "web"}
         deployment = Despliegue(cargar_config(args.config, requiere_infra), args.salida, args.dry_run)
         if args.accion == "subir":
             deployment.subir(args.base_local, args.fecha_carga)
@@ -498,6 +510,9 @@ def main():
         elif args.accion == "programar":
             from programar import programar
             programar(deployment, args.corrida or "carga", args.cron, args.pausar, paquete()[1])
+        elif args.accion == "web":
+            from sitio_web import publicar_web
+            publicar_web(deployment)
         elif args.accion == "catalogo":
             from catalogo import catalogo
             catalogo(deployment)

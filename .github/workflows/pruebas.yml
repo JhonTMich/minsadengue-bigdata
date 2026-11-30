@@ -60,9 +60,9 @@ jobs:
           cache: pip
           cache-dependency-path: requirements.txt
       - run: pip install -r requirements.txt
-      - name: Pasos 1 a 5 (Bronze, Silver, Gold, modelo y alertas)
+      - name: Pasos 1 a 6 (Bronze, Silver, Gold, modelo, alertas y JSON de la web)
         run: |
-          for paso in paso_01_bronze paso_02_silver paso_03_gold paso_04_modelo paso_05_alertas; do
+          for paso in paso_01_bronze paso_02_silver paso_03_gold paso_04_modelo paso_05_alertas paso_06_web; do
             echo "::group::$paso"
             spark-submit --master "local[2]" --driver-memory 2g "nube/pipeline/$paso.py" --base "$BASE"
             echo "::endgroup::"

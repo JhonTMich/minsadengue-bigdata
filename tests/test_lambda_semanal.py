@@ -76,7 +76,8 @@ class LambdaSemanal(unittest.TestCase):
         self.assertEqual((resultado["resultado"], resultado["cluster_id"]), ("lanzado", "j-NUEVO"))
         pedido = self.emr.creados[0]
         self.assertEqual([p["Name"] for p in pedido["Steps"]],
-                         ["paso_00_ingesta", "paso_01_bronze", "paso_02_silver", "paso_03_gold", "paso_05_alertas"])
+                         ["paso_00_ingesta", "paso_01_bronze", "paso_02_silver", "paso_03_gold", "paso_05_alertas",
+                          "paso_06_web"])
         self.assertFalse(pedido["Instances"]["KeepJobFlowAliveWhenNoSteps"])
         self.assertTrue(all(p["ActionOnFailure"] == "TERMINATE_CLUSTER" for p in pedido["Steps"]))
         self.assertEqual(pedido["AutoTerminationPolicy"], {"IdleTimeout": 900})

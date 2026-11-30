@@ -116,6 +116,17 @@ def escribir_json(spark, destino, datos):
     spark.createDataFrame([(texto,)], ["value"]).coalesce(1).write.mode("overwrite").text(destino)
 
 
+def escribir_texto(spark, destino, texto):
+    """Un archivo con nombre exacto (la web pide datos/resumen.json, no una carpeta part-*)."""
+    fs, path = _sistema_archivos(spark, destino)
+    fs.setWriteChecksum(False)  # sin archivos .crc junto a los JSON en disco local
+    salida = fs.create(path, True)
+    try:
+        salida.write(bytearray(texto.encode("utf-8")))
+    finally:
+        salida.close()
+
+
 def leer_json(spark, destino):
     return json.loads(spark.read.text(destino).first()["value"])
 
